@@ -1,3 +1,4 @@
+import './wa-compat.js';
 import {
   makeWASocket,
   useMultiFileAuthState,
