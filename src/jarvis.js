@@ -262,15 +262,15 @@ export async function startJarvisConnection() {
           writeStatus(STATUS_KEY, { state: 'logged_out' });
           return;
         }
+        // Nunca desiste: uma queda de rede de madrugada não pode deixar o Jarvis fora até alguém
+        // reiniciar. A espera cresce até 5 min entre tentativas (só "deslogado" exige o QR de novo).
         consecutiveFailures++;
-        if (consecutiveFailures > MAX_CONSECUTIVE_FAILURES) {
-          console.error(`${TAG} ${consecutiveFailures} falhas seguidas (code ${statusCode}). Parando de tentar.`);
-          writeStatus(STATUS_KEY, { state: 'error', error: `${consecutiveFailures} falhas seguidas (code ${statusCode})` });
-          return;
-        }
-        const backoffMs = Math.min(consecutiveFailures * 3000, 30000);
-        console.log(`${TAG} Conexão perdida (code ${statusCode}), tentando de novo em ${backoffMs / 1000}s...`);
-        writeStatus(STATUS_KEY, { state: 'reconnecting' });
+        const backoffMs = consecutiveFailures <= MAX_CONSECUTIVE_FAILURES
+          ? Math.min(consecutiveFailures * 3000, 30000)
+          : Math.min(300000, (consecutiveFailures - MAX_CONSECUTIVE_FAILURES + 1) * 30000);
+        const detail = `${consecutiveFailures} falhas seguidas (code ${statusCode})`;
+        console.log(`${TAG} Conexão perdida (code ${statusCode}), tentando de novo em ${Math.round(backoffMs / 1000)}s... [${detail}]`);
+        writeStatus(STATUS_KEY, { state: 'reconnecting', error: consecutiveFailures > MAX_CONSECUTIVE_FAILURES ? detail : null });
         setTimeout(connect, backoffMs);
       }
     });

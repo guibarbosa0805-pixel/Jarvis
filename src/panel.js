@@ -166,6 +166,7 @@ app.get('/api/health', (req, res) => {
     uptimeSec: Math.round((Date.now() - STARTED_AT) / 1000),
     whatsapp: wa?.state || 'desconhecido',
     whatsappSince: wa?.updatedAt || null,
+    whatsappError: wa?.error || null,
     llm: llmStats,
   });
 });
