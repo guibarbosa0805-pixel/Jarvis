@@ -139,6 +139,17 @@
   main > * + * { margin-top: 28px; }
   .section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .section-title { font-size: 14px; font-weight: 600; margin: 0; }
+
+  /* Saúde do servidor */
+  .health-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px 20px; margin-top: 16px; }
+  .health-item .label { font-size: 12px; color: var(--text-muted); }
+  .health-item .value { font-size: 15px; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .health-item .value.ok { color: var(--success); }
+  .health-item .value.warn { color: var(--warning); }
+  .health-item .value.bad { color: var(--danger); }
+  .health-item .hint { font-size: 12px; color: var(--text-faint); margin-top: 2px; }
+  .health-note { margin-top: 14px; padding: 10px 12px; border-radius: 8px; font-size: 13px; background: rgba(224, 166, 61, 0.1); border: 1px solid rgba(224, 166, 61, 0.35); color: var(--text); }
+  .health-note.bad { background: rgba(232, 89, 106, 0.1); border-color: rgba(232, 89, 106, 0.4); }
   .section-count { color: var(--text-faint); font-weight: 500; }
   .section-sub { font-size: 12.5px; color: var(--text-muted); margin: 2px 0 0; }
 
@@ -237,6 +248,13 @@
       <h2 class="section-title">Jarvis — número principal</h2>
     </div>
     <div class="card" id="jarvisCard"></div>
+  </section>
+
+  <section>
+    <div class="section-head">
+      <h2 class="section-title">Saúde do servidor</h2>
+    </div>
+    <div class="card" id="healthCard"></div>
   </section>
 
   <section id="pendingSection" style="display:none">
@@ -648,6 +666,95 @@ document.getElementById('confirmJarvisRepair').addEventListener('click', async (
   refreshJarvis();
 });
 
+// --- Saúde do servidor ---
+
+const healthCard = document.getElementById('healthCard');
+
+function fmtUptime(sec) {
+  const d = Math.floor(sec / 86400);
+  const h = Math.floor((sec % 86400) / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  if (d > 0) return `${d} d ${h} h`;
+  if (h > 0) return `${h} h ${m} min`;
+  if (m > 0) return `${m} min`;
+  return `${sec} s`;
+}
+
+function fmtAgo(iso) {
+  if (!iso) return null;
+  const sec = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  if (sec < 60) return 'agora há pouco';
+  if (sec < 3600) return `há ${Math.round(sec / 60)} min`;
+  if (sec < 86400) return `há ${Math.round(sec / 3600)} h`;
+  return `há ${Math.round(sec / 86400)} d`;
+}
+
+function healthItem(label, value, tone = '', hint = '') {
+  return `<div class="health-item"><div class="label">${label}</div><div class="value ${tone}">${value}</div>${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
+}
+
+async function refreshHealth() {
+  let h = null;
+  try {
+    const res = await fetch('/api/health', { cache: 'no-store' });
+    if (res.ok) h = await res.json();
+  } catch {
+    // servidor fora do ar: cai no estado "sem resposta" abaixo
+  }
+
+  if (!h) {
+    healthCard.className = 'card';
+    healthCard.innerHTML = `
+      <div class="card-head">
+        <div class="card-title">Servidor do Jarvis</div>
+        <span class="status"><span class="dot err"></span>Sem resposta</span>
+      </div>
+      <div class="health-note bad">Não consegui falar com o servidor agora. Confira se ele está ligado e na rede.</div>`;
+    return;
+  }
+
+  const wa = jarvisBadgeFor({ state: h.whatsapp });
+  // Reconectando é normal por alguns segundos; se já acumulou falhas ou passa de 10 min, é problema.
+  const stuckSince = h.whatsappSince ? Date.now() - new Date(h.whatsappSince).getTime() : 0;
+  if (h.whatsapp === 'reconnecting' && (h.whatsappError || stuckSince > 10 * 60 * 1000)) {
+    wa.cls = 'err';
+    wa.text = 'Sem conexão';
+  }
+  const llm = h.llm || {};
+  const onFallback = llm.usingFallbackUntil > Date.now();
+  const llmProblems = (llm.timeouts || 0) + (llm.rateLimited || 0) + (llm.serverErrors || 0);
+  const okRate = llm.calls ? Math.round((llm.ok / llm.calls) * 100) : null;
+
+  // Estado geral: vermelho se o WhatsApp está fora, amarelo se algo merece atenção.
+  let overall = { cls: 'ok', text: 'Tudo certo' };
+  if (wa.cls === 'err') overall = { cls: 'err', text: 'Atenção: WhatsApp fora do ar' };
+  else if (wa.cls === 'wait') overall = { cls: 'wait', text: 'WhatsApp conectando' };
+  else if (onFallback) overall = { cls: 'wait', text: 'Funcionando no modelo reserva' };
+
+  const notes = [];
+  if (h.whatsappError && h.whatsapp !== 'connected') notes.push(`<div class="health-note ${wa.cls === 'err' ? 'bad' : ''}">Última falha do WhatsApp: ${h.whatsappError}.</div>`);
+  if (onFallback) notes.push('<div class="health-note">O modelo principal de IA falhou há pouco; as conversas estão no modelo reserva e voltam ao principal sozinhas.</div>');
+  if (h.whatsapp === 'logged_out') notes.push('<div class="health-note bad">O celular desconectou este aparelho. Use "Reparear" no cartão acima e leia o QR de novo.</div>');
+
+  healthCard.className = `card${overall.cls === 'ok' ? ' card-ok' : ''}`;
+  healthCard.innerHTML = `
+    <div class="card-head">
+      <div class="card-title">Servidor do Jarvis</div>
+      <span class="status"><span class="dot ${overall.cls}"></span>${overall.text}</span>
+    </div>
+    <div class="health-grid">
+      ${healthItem('Versão em execução', h.version || 'desconhecida', '', 'código do GitHub; atualiza sozinho a cada 3 min')}
+      ${healthItem('No ar há', fmtUptime(h.uptimeSec || 0))}
+      ${healthItem('WhatsApp', wa.text.split(' —')[0], wa.cls === 'ok' ? 'ok' : wa.cls === 'err' ? 'bad' : 'warn', h.whatsappSince ? `neste estado ${fmtAgo(h.whatsappSince)}` : '')}
+      ${healthItem('Chamadas à IA (desde o reinício)', llm.calls ?? 0, '', okRate === null ? 'ainda nenhuma' : `${okRate}% com sucesso`)}
+      ${healthItem('Falhas da IA', llmProblems, llmProblems === 0 ? 'ok' : 'warn', `${llm.timeouts || 0} lentidão · ${llm.rateLimited || 0} limite · ${llm.serverErrors || 0} instabilidade`)}
+      ${healthItem('Trocas para o modelo reserva', llm.failovers || 0, onFallback ? 'warn' : '', onFallback ? 'em uso agora' : '')}
+      ${healthItem('Última resposta da IA', llm.calls ? `${((llm.lastMs || 0) / 1000).toFixed(1)} s` : '—', (llm.lastMs || 0) > 15000 ? 'warn' : '', llm.lastErrorAt ? `último erro: ${llm.lastError} ${fmtAgo(llm.lastErrorAt)}` : 'sem erros registrados')}
+    </div>
+    ${notes.join('')}
+  `;
+}
+
 // --- Solicitações pendentes ---
 
 const pendingGrid = document.getElementById('pendingGrid');
@@ -813,11 +920,13 @@ personForm.addEventListener('submit', async (e) => {
 
 refresh();
 refreshJarvis();
+refreshHealth();
 refreshPending();
 refreshPeople();
 setInterval(() => {
   refresh();
   refreshJarvis();
+  refreshHealth();
   refreshPending();
   refreshPeople();
 }, 3000);
